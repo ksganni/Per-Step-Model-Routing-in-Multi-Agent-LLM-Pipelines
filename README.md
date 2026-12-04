@@ -52,6 +52,9 @@ Question + Supporting Documents
 
 ```
 ├── run_pipeline.py              # Runs the full pipeline end-to-end via call()
+├── experiment_runner.py         # Runs a routing config over the samples, logs CSV rows, scores them
+├── aggregate_results.py         # Merges results CSVs; per-config and per-step summaries
+├── compute_metrics.py           # CIs, paired significance tests, propagation, Pareto frontier
 ├── harness/
 │   ├── client.py                # LiteLLM wrapper — call(model, messages) with cost tracking
 │   ├── cache.py                 # Disk cache for reproducible reruns
@@ -88,9 +91,17 @@ Question + Supporting Documents
 │   ├── bird_sample_150.json     # 150 BIRD questions (stratified by difficulty)
 │   └── hotpot_sample_150.json   # 150 HotpotQA questions (stratified by type)
 │
-├── experiments/                 # Experiment run outputs (generated)
+├── experiments/
+│   ├── configs/                 # Routing configs (which model serves each step)
+│   ├── sql/                     # SQL matrix results, one CSV per config (run_sql_matrix.py)
+│   ├── all_results.csv          # Every result row, one column layout (generated)
+│   ├── config_summary.csv       # Accuracy, cost, propagation per config (generated)
+│   └── summary.csv              # Per-step model recommendation (generated)
 ├── reports/
-│   └── data_summary.md          # Dataset statistics
+│   ├── data_summary.md          # Dataset statistics
+│   ├── metrics.json             # Every metric, CI and test (compute_metrics.py)
+│   ├── metrics_tables.md        # The same tables in Markdown, for the report
+│   └── tables/                  # One CSV per summary table
 ├── .github/workflows/ci.yml    # GitHub Actions — runs all tests on every PR
 ├── .env.example                 # API key template
 └── requirements.txt             # Python dependencies
@@ -153,6 +164,56 @@ Each pipeline step is tested with every model tier. For each combination we meas
 - **Error propagation** — when a step uses a weaker model, how often does its error survive to the final answer vs. get corrected downstream?
 
 The experiment matrix is 3 models × 3 SQL steps × 150 sampled questions, plus 3 models × 4 QA steps × 150 sampled questions.
+
+### Aggregating results
+
+`aggregate_results.py` merges the results CSVs from every config run and writes
+`experiments/all_results.csv`, `experiments/config_summary.csv` (one row per
+config) and `experiments/summary.csv` (one row per step and model option, with
+`recommended` set on the option to use).
+
+```bash
+python aggregate_results.py                                      # default experiments/ layout
+python aggregate_results.py --inputs "experiments/sql/*.csv" experiments/qa_results.csv
+python aggregate_results.py --tolerance 3                        # stricter accuracy tolerance
+```
+
+Recommendation rule, per step: keep the options whose accuracy is within
+`--tolerance` percentage points of the all-strong baseline (default 5, since one
+question in 150 is 0.67 points and the sampling noise is about 4 points), then
+pick the cheapest per question. Ties go to the strong model.
+
+`config_summary.csv` reports two propagation measures. `propagation_rate` is the
+share of judged questions with `error_propagated` True (needs step rows run with
+`--baseline`, so it is blank for the QA matrix, which writes question rows).
+`right_to_wrong_rate` is the share of questions the baseline got right that the
+config got wrong; it works on any rows but does not check whether the weak step's
+output changed, so it is an upper bound, not the same number.
+
+### Metrics and significance tests
+
+`compute_metrics.py` reads the same results CSVs and writes `reports/metrics.json`,
+one CSV per table under `reports/tables/`, and `reports/metrics_tables.md`.
+
+```bash
+python compute_metrics.py                                        # default experiments/ layout
+python compute_metrics.py --inputs experiments/qa_results.csv "experiments/sql/*.csv"
+```
+
+| Table | What it holds |
+|---|---|
+| `config_quality.csv` | accuracy and EM with Wilson 95% CIs; mean F1 and cost per question with bootstrap CIs |
+| `paired_tests.csv` | each config vs all-strong on shared question_ids: McNemar exact test, paired bootstrap for F1 and cost, Holm-corrected p-values, cost ratio |
+| `error_propagation.csv` | per step and model tier: right-to-wrong rate (baseline right, config wrong) and the `error_propagated` rate where step rows have it |
+| `pareto.csv` | cost-quality frontier on each config's own questions and on the questions every config answered |
+| `step_findings.csv` | one line per (step, model): change vs all-strong, CI, cost ratio and a verdict |
+
+Verdicts: `non-inferior` when the 95% CI lower bound of the change is above
+`-margin` (default 0.05), `worse` when the upper bound is below zero and the Holm
+p-value is below 0.05, `worse (unadjusted)` when the upper bound is below zero but
+the drop does not survive the Holm correction, `inconclusive` otherwise, and
+`too few` below 20 paired questions. Quality is mean F1 for QA and execution accuracy for SQL. Bootstrap
+uses 10,000 resamples with seed 42, so reruns give the same numbers.
 
 ## Team
 
