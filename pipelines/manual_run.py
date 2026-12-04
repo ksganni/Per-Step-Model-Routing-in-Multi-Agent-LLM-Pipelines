@@ -7,8 +7,8 @@ the next step's prompt, and so on. Bad replies are kept, not retyped: a parse
 failure is a finding.
 
     python -m pipelines.manual_run sql --qid 1471
-    python -m pipelines.manual_run sql --qid 1471 --db-dir data/minidev/dev_databases
-    python -m pipelines.manual_run qa  --hotpot data/hotpot_dev_distractor_v1.json --id 5a8b57f25542995d1e6f1371
+    python -m pipelines.manual_run sql --qid 1471 --db-dir data/bird/minidev/MINIDEV/dev_databases
+    python -m pipelines.manual_run qa  --hotpot data/hotpot/hotpot_dev_distractor_v1.json --id 5a8b57f25542995d1e6f1371
 
 Auto mode (needs `pip install litellm` and GEMINI_API_KEY):
     python -m pipelines.manual_run sql --qid 1471 --model gemini/<model id from AI Studio>

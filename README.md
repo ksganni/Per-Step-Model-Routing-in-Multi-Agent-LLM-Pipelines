@@ -88,6 +88,7 @@ Question + Supporting Documents
 │   └── pick_tasks.py            # Script that curated the 15 tasks
 │
 ├── data/
+│   ├── README.md                # What is committed, what is downloaded, how samples were made
 │   ├── bird_sample_150.json     # 150 BIRD questions (stratified by difficulty)
 │   └── hotpot_sample_150.json   # 150 HotpotQA questions (stratified by type)
 │
