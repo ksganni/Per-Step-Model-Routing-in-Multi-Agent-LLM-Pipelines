@@ -60,7 +60,7 @@ Each cheap/qwen config changes **only one** step; the other steps stay Flash.
 
 **What it is:** the main recommendation picture - one model choice per step.
 
-**Rule:** for each step, pick the cheapest model whose mean F1 is within 0.05 of all-strong F1.
+**Rule:** for each QA step, take models marked ``non-inferior`` in ``reports/tables/step_findings.csv``, then pick the lowest cost ratio (tie-break: best Δ vs all-strong). If none qualify, keep Flash.
 
 ---
 
@@ -95,7 +95,7 @@ Each cheap/qwen config changes **only one** step; the other steps stay Flash.
 
 **What it is:** for each step, how much F1 **changes** when that step alone is swapped to Flash-Lite or Qwen (relative to all-strong).
 
-**Why it helps:** bars near zero mean "this step is safe to cheapen." The red dashed line is the -0.05 F1 tolerance used by the routing map.
+**Why it helps:** bars near zero mean "this step is safe to cheapen." Compare with ``step_findings.csv`` verdicts used by the routing map.
 
 ---
 

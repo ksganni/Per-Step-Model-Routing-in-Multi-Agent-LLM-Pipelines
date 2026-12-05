@@ -1,7 +1,7 @@
 source: /Users/krishnasathvikaganni/Downloads/capstone/Per-Step-Model-Routing-in-Multi-Agent-LLM-Pipelines/experiments/qa_results.csv
 total QA rows: 1350
 all-strong n=150 F1=0.783 cost=$0.0273
-recommended routing: decomposer=qwen, hop_reader=qwen, composer=qwen, formatter=qwen
+recommended routing: decomposer=flash-lite, hop_reader=flash, composer=flash-lite, formatter=flash-lite
 SQL cheap-selector rows available: 12 (QA Sankey used above).
 figures:
   accuracy_cost_heatmap.png
