@@ -32,6 +32,7 @@ if str(ROOT) not in sys.path:
 QA_RESULTS = ROOT / "experiments" / "qa_results.csv"
 SQL_BASELINE = ROOT / "experiments" / "results-all-flash.csv"
 SQL_CHEAP = ROOT / "experiments" / "results-cheap-selector.csv"
+STEP_FINDINGS = ROOT / "reports" / "tables" / "step_findings.csv"
 FIG_DIR = ROOT / "reports" / "figures"
 
 STEPS = ["decomposer", "hop_reader", "composer", "formatter"]
@@ -133,13 +134,66 @@ def step_model_matrix(stats: dict[str, dict]) -> tuple[np.ndarray, np.ndarray, n
     return acc, cost, nmat
 
 
+FINDINGS_MODEL = {
+    "flash": "flash",
+    "flash-lite": "flash-lite",
+    "qwen": "qwen",
+}
+
+
+def _normalize_findings_model(label: str) -> str | None:
+    """Map step_findings model labels to MODELS keys."""
+    key = label.strip().lower().replace("_", "-")
+    key = key.replace("flashlite", "flash-lite")
+    if key in FINDINGS_MODEL:
+        return FINDINGS_MODEL[key]
+    if key.replace("-", "") == "flashlite":
+        return "flash-lite"
+    return None
+
+
+def recommend_routing_from_findings(path: Path = STEP_FINDINGS) -> dict[str, str]:
+    """Pick one model per QA step from ``step_findings.csv`` verdicts.
+
+    For each step keep models marked ``non-inferior``, then choose the lowest
+    cost ratio, breaking ties by the best (highest) Δ vs all-strong. If no
+    cheaper model is non-inferior, keep Flash (all-strong).
+    """
+    routing = {step: "flash" for step in STEPS}
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing step findings: {path}")
+
+    by_step: dict[str, list[tuple[float, float, str]]] = defaultdict(list)
+    with path.open(encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            if (row.get("pipeline") or "").strip().lower() != "qa":
+                continue
+            step = (row.get("step") or "").strip()
+            if step not in routing:
+                continue
+            verdict = (row.get("verdict") or "").strip().lower()
+            if verdict != "non-inferior":
+                continue
+            model = _normalize_findings_model(row.get("model") or "")
+            if model is None or model == "flash":
+                continue
+            cost_ratio = _f(row.get("cost ratio"), default=1.0)
+            delta = _f(row.get("Δ vs all-strong"), default=0.0)
+            by_step[step].append((cost_ratio, -delta, model))
+
+    for step, candidates in by_step.items():
+        candidates.sort()
+        routing[step] = candidates[0][2]
+    return routing
+
+
 def recommend_routing(
     acc: np.ndarray,
     cost: np.ndarray,
     strong_f1: float,
     drop_tol: float = 0.05,
 ) -> dict[str, str]:
-    """Cheapest model per step whose F1 is within drop_tol of all-strong F1."""
+    """Legacy F1/cost heuristic (used only if step_findings.csv is missing)."""
     routing: dict[str, str] = {}
     for i, step in enumerate(STEPS):
         candidates: list[tuple[float, str]] = []
@@ -150,7 +204,6 @@ def recommend_routing(
             if a + 1e-9 >= strong_f1 - drop_tol:
                 candidates.append((c, model))
         if not candidates:
-            # Fall back to best accuracy, then cheapest among ties.
             best_j = int(np.nanargmax(acc[i]))
             routing[step] = MODELS[best_j]
         else:
@@ -234,7 +287,7 @@ def plot_routing_map(
     ax.axis("off")
     ax.set_title(
         "Per-step routing map (QA)\n"
-        f"Prefer cheapest model within {0.05:.0%} F1 of all-strong "
+        "From step_findings non-inferior verdicts "
         f"(baseline F1={strong_f1:.2f})",
         pad=12,
     )
@@ -913,7 +966,10 @@ def main() -> None:
 
     acc, cost, nmat = step_model_matrix(stats)
     strong_f1 = stats["qa-all-strong"]["f1"]
-    routing = recommend_routing(acc, cost, strong_f1, drop_tol=args.drop_tol)
+    if STEP_FINDINGS.is_file():
+        routing = recommend_routing_from_findings(STEP_FINDINGS)
+    else:
+        routing = recommend_routing(acc, cost, strong_f1, drop_tol=args.drop_tol)
 
     core = {
         "accuracy_cost_heatmap.png": lambda p: plot_heatmap(acc, cost, nmat, p),

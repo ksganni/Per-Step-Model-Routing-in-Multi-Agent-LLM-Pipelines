@@ -27,5 +27,8 @@ jobs:
       - name: Import the harness
         run: python -c "import harness"
 
-      - name: Run tests
+      - name: Run harness unit tests
         run: python -m unittest discover -s harness -t . -p "test_*.py" -v
+
+      - name: Run pipeline tests
+        run: python -m pytest pipelines/tests -q
