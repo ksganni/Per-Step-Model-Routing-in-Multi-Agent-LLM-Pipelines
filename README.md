@@ -4,6 +4,27 @@
 
 This project measures accuracy and cost across three model tiers at every step of two multi-agent pipelines (text-to-SQL and multi-hop QA), producing a per-step routing map that tells you where to save and where to spend.
 
+📄 **Final report:** [`reports/final_report.pdf`](reports/final_report.pdf) · 📊 **Figures:** [`reports/figures/`](reports/figures/) · 📈 **All metrics:** [`reports/metrics_tables.md`](reports/metrics_tables.md)
+
+## Results
+
+**Multi-hop QA (main result):** 9 routing configs × the same 150 HotpotQA questions = 1,350 runs. Each config swaps exactly one step from Gemini 3.5 Flash to a cheaper model; every other step stays on Flash. The all-Flash baseline scores mean F1 0.783 at $0.0273 per question.
+
+| Step | Flash-Lite | Qwen3-8B | Recommended |
+|---|---|---|---|
+| Decomposer | ✅ non-inferior (ΔF1 +0.001), 25% cheaper | inconclusive (ΔF1 −0.035) | **Flash-Lite** |
+| Hop Reader | inconclusive (ΔF1 −0.024), 37% cheaper | inconclusive (ΔF1 −0.021), 41% cheaper | **Flash** (not yet proven safe) |
+| Composer | ✅ non-inferior (ΔF1 −0.005), 11% cheaper | ✅ non-inferior (ΔF1 −0.020) | **Flash-Lite** (or Qwen) |
+| Formatter | ✅ non-inferior (ΔF1 0.000), 15% cheaper | ❌ worse, unadjusted (ΔF1 −0.045) | **Flash-Lite** |
+
+ΔF1 is the paired change in mean F1 against the baseline. *Non-inferior* means the whole 95% confidence interval lies above −0.05; *worse (unadjusted)* means the interval lies below zero but the drop does not survive Holm correction across the eight comparisons. Each swap was measured on its own; the combined routing was not run, so its total saving is an estimate.
+
+**Text-to-SQL (pilot):** 14 BIRD Mini-Dev questions × 4 Gemini configs, limited by the Gemini free-tier quota (20 Flash requests per day per key). The all-Flash baseline answered 11 of 14 correctly; moving the Selector or the Decomposer to Flash-Lite turned 2 of those 11 wrong. The Refiner never triggered, so its effect is untested. With 14 questions no SQL comparison gets a statistical verdict.
+
+**Key lessons:** a mean inside the margin is not proof a step is safe (a point-estimate rule picks Qwen for every step; the paired intervals support it for only one), and steps that produce exact outputs (SQL column lists and queries) looked less tolerant of a cheaper model than QA steps.
+
+![Paired change in F1 per swap](reports/figures/f1_drop_by_step.png)
+
 ## Model Tiers
 
 | Tier | Model | Input cost |
@@ -55,14 +76,16 @@ Question + Supporting Documents
 ├── experiment_runner.py         # Runs a routing config over the samples, logs CSV rows, scores them
 ├── aggregate_results.py         # Merges results CSVs; per-config and per-step summaries
 ├── compute_metrics.py           # CIs, paired significance tests, propagation, Pareto frontier
+├── run_sql_matrix.py            # Runs the SQL routing configs (baseline first, resumable)
+├── run_qa_matrix.py             # Runs the 9 QA routing configs into experiments/qa_results.csv
 ├── harness/
 │   ├── client.py                # LiteLLM wrapper — call(model, messages) with cost tracking
 │   ├── cache.py                 # Disk cache for reproducible reruns
 │   ├── pricing.py               # Per-million-token pricing and compute_cost()
 │   ├── verifiers.py             # SQL and QA answer verification
 │   ├── try_one.py               # Quick smoke test
-│   ├── test_harness.py          # 11 offline unit tests
-│   ├── test_run_pipeline.py     # 6 offline tests for run_pipeline
+│   ├── qwen_keep_warm.py        # Pings the Kaggle Qwen endpoint so it stays up
+│   ├── test_*.py                # 121 offline unit tests (run by CI)
 │   └── qwen_smoke_test.ipynb    # Kaggle notebook to run Qwen3-8B on a free T4
 │
 ├── pipelines/
@@ -94,16 +117,20 @@ Question + Supporting Documents
 │
 ├── experiments/
 │   ├── configs/                 # Routing configs (which model serves each step)
-│   ├── sql/                     # SQL matrix results, one CSV per config (run_sql_matrix.py)
+│   ├── sql/                     # SQL pilot results, one CSV per config (run_sql_matrix.py)
+│   ├── qa_results.csv           # Full QA matrix: 9 configs × 150 questions (run_qa_matrix.py)
 │   ├── all_results.csv          # Every result row, one column layout (generated)
 │   ├── config_summary.csv       # Accuracy, cost, propagation per config (generated)
 │   └── summary.csv              # Per-step model recommendation (generated)
 ├── reports/
+│   ├── final_report.pdf         # Final capstone report
+│   ├── figures/                 # Result figures (plot_figures.py regenerates them)
+│   ├── plot_figures.py          # Builds every figure from experiments/qa_results.csv
 │   ├── data_summary.md          # Dataset statistics
 │   ├── metrics.json             # Every metric, CI and test (compute_metrics.py)
 │   ├── metrics_tables.md        # The same tables in Markdown, for the report
 │   └── tables/                  # One CSV per summary table
-├── .github/workflows/ci.yml    # GitHub Actions — runs all tests on every PR
+├── .github/workflows/ci.yml     # GitHub Actions — runs the offline tests on every PR and push to main
 ├── .env.example                 # API key template
 └── requirements.txt             # Python dependencies
 ```
@@ -156,15 +183,31 @@ The refiner step executes the SQL against the BIRD database and retries on error
 
 The Qwen smoke-test notebook (`harness/qwen_smoke_test.ipynb`) runs on Kaggle with a free T4 GPU. It loads the 4-bit AWQ quantization via vLLM and exposes an OpenAI-compatible endpoint. Set `QWEN_API_BASE` in `.env` to point the harness at it.
 
-## Evaluation Plan
+## Experiment Design
 
-Each pipeline step is tested with every model tier. For each combination we measure:
+Single-step swaps: an all-Flash baseline plus one config per (step, cheaper model) pair, so 9 QA configs (4 steps × 2 cheaper models + baseline) and 7 SQL configs (3 × 2 + baseline; the 4 Gemini configs were run). Changing one step at a time attributes any change in quality to that step. For each config we measure:
 
-- **Accuracy** — execution accuracy for SQL (does the query return the gold result?), F1/EM for QA
-- **Cost** — total input + output token cost per question
-- **Error propagation** — when a step uses a weaker model, how often does its error survive to the final answer vs. get corrected downstream?
+- **Quality** — execution accuracy for SQL (does the query return the gold rows?), mean token F1 and EM for QA
+- **Cost** — input and output tokens per question at list prices (Qwen counted as $0)
+- **Error propagation** — of the questions the baseline answers correctly, how many the swap gets wrong (and, for SQL step rows, whether the swapped step's own output changed)
 
-The experiment matrix is 3 models × 3 SQL steps × 150 sampled questions, plus 3 models × 4 QA steps × 150 sampled questions.
+## Reproducing the Results
+
+Every table and figure is generated from the committed results files, without API calls:
+
+```bash
+python compute_metrics.py          # reports/metrics.json, reports/tables/, reports/metrics_tables.md
+python reports/plot_figures.py     # reports/figures/
+python aggregate_results.py        # experiments/*summary*.csv
+```
+
+To rerun experiments (needs `GEMINI_API_KEY`, and `QWEN_API_BASE` for Qwen configs; finished questions are skipped on rerun):
+
+```bash
+python -m pipelines.download_data                                   # BIRD databases + HotpotQA
+python run_qa_matrix.py --configs qa-all-strong --limit 2           # QA smoke test
+python run_sql_matrix.py --limit 14 --configs all-flash cheap-selector cheap-decomposer cheap-refiner
+```
 
 ### Aggregating results
 
