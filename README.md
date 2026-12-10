@@ -4,7 +4,7 @@
 
 This project measures accuracy and cost across three model tiers at every step of two multi-agent pipelines (text-to-SQL and multi-hop QA), producing a per-step routing map that tells you where to save and where to spend.
 
-📄 **Final report:** [`reports/final_report.pdf`](reports/final_report.pdf) · 📊 **Figures:** [`reports/figures/`](reports/figures/) · 📈 **All metrics:** [`reports/metrics_tables.md`](reports/metrics_tables.md)
+📄 **Final report:** [`reports/final_report.pdf`](reports/final_report.pdf) · 📝 **Technical paper:** [`reports/technical_paper.pdf`](reports/technical_paper.pdf) · 🎬 **Demo video:** [watch on Google Drive](https://drive.google.com/file/d/1u8AG0aWh6tqhd7-TOt9Vmlh016AKYaMq/view?usp=sharing) · 📊 **Figures:** [`reports/figures/`](reports/figures/) · 📈 **All metrics:** [`reports/metrics_tables.md`](reports/metrics_tables.md)
 
 ## Results
 
@@ -17,7 +17,7 @@ This project measures accuracy and cost across three model tiers at every step o
 | Composer | ✅ non-inferior (ΔF1 −0.005), 11% cheaper | ✅ non-inferior (ΔF1 −0.020) | **Flash-Lite** (or Qwen) |
 | Formatter | ✅ non-inferior (ΔF1 0.000), 15% cheaper | ❌ worse, unadjusted (ΔF1 −0.045) | **Flash-Lite** |
 
-ΔF1 is the paired change in mean F1 against the baseline. *Non-inferior* means the whole 95% confidence interval lies above −0.05; *worse (unadjusted)* means the interval lies below zero but the drop does not survive Holm correction across the eight comparisons. Each swap was measured on its own; the combined routing was not run, so its total saving is an estimate.
+The verdicts come from [`reports/tables/step_findings.csv`](reports/tables/step_findings.csv). ΔF1 is the paired change in mean F1 against the baseline. *Non-inferior* means the whole 95% confidence interval lies above −0.05; *worse (unadjusted)* means the interval lies below zero but the drop does not survive Holm correction across the eight comparisons. Each swap was measured on its own; the combined routing was not run, so its total saving is an estimate.
 
 **Text-to-SQL (pilot):** 14 BIRD Mini-Dev questions × 4 Gemini configs, limited by the Gemini free-tier quota (20 Flash requests per day per key). The all-Flash baseline answered 11 of 14 correctly; moving the Selector or the Decomposer to Flash-Lite turned 2 of those 11 wrong. The Refiner never triggered, so its effect is untested. With 14 questions no SQL comparison gets a statistical verdict.
 
@@ -78,6 +78,8 @@ Question + Supporting Documents
 ├── compute_metrics.py           # CIs, paired significance tests, propagation, Pareto frontier
 ├── run_sql_matrix.py            # Runs the SQL routing configs (baseline first, resumable)
 ├── run_qa_matrix.py             # Runs the 9 QA routing configs into experiments/qa_results.csv
+├── demo/
+│   └── live_demo.py             # BIRD 1037 with and without a cheap Selector (see Live Demo)
 ├── harness/
 │   ├── client.py                # LiteLLM wrapper — call(model, messages) with cost tracking
 │   ├── cache.py                 # Disk cache for reproducible reruns
@@ -121,9 +123,10 @@ Question + Supporting Documents
 │   ├── qa_results.csv           # Full QA matrix: 9 configs × 150 questions (run_qa_matrix.py)
 │   ├── all_results.csv          # Every result row, one column layout (generated)
 │   ├── config_summary.csv       # Accuracy, cost, propagation per config (generated)
-│   └── summary.csv              # Per-step model recommendation (generated)
+│   └── summary.csv              # Mean-based per-step pick (generated; final verdicts are in reports/tables/step_findings.csv)
 ├── reports/
 │   ├── final_report.pdf         # Final capstone report
+│   ├── technical_paper.pdf      # Technical paper (IEEE format)
 │   ├── figures/                 # Result figures (plot_figures.py regenerates them)
 │   ├── plot_figures.py          # Builds every figure from experiments/qa_results.csv
 │   ├── data_summary.md          # Dataset statistics
@@ -155,6 +158,21 @@ python -m unittest discover -s harness -t . -p "test_*.py" -v
 # Run a full SQL pipeline on one BIRD question
 python run_pipeline.py --qid 1471 --model flash
 ```
+
+## Live Demo
+
+[`demo/live_demo.py`](demo/live_demo.py) shows the project's central finding on one question. It runs BIRD question 1037 through the SQL pipeline twice: once with every step on Flash, and once with only the Selector on Flash-Lite. For each run it prints what the Selector kept, the tokens and cost of every step, the final SQL, the answer on the real database, and whether it matches the gold answer.
+
+```bash
+python demo/live_demo.py            # BIRD question 1037 (default)
+python demo/live_demo.py --qid 967  # any other BIRD question
+```
+
+With all steps on Flash the answer is correct (24.5669%). With a Flash-Lite Selector, the Selector keeps only `player_fifa_api_id`, the Flash Decomposer joins on the wrong key, the answer is wrong (24.5613%), and the run costs 48% more ($0.0730 against $0.0493), because the Decomposer writes 7,485 output tokens instead of 3,094.
+
+The demo needs the BIRD databases (`python -m pipelines.download_data`) and a `GEMINI_API_KEY` in `.env`. Model replies are cached in `cache/` (not committed), so the first run makes a few API calls and every later run replays the same replies instantly.
+
+🎬 **Recorded demo:** [watch on Google Drive](https://drive.google.com/file/d/1u8AG0aWh6tqhd7-TOt9Vmlh016AKYaMq/view?usp=sharing)
 
 ## Running the Pipeline
 
@@ -226,6 +244,8 @@ Recommendation rule, per step: keep the options whose accuracy is within
 `--tolerance` percentage points of the all-strong baseline (default 5, since one
 question in 150 is 0.67 points and the sampling noise is about 4 points), then
 pick the cheapest per question. Ties go to the strong model.
+
+> **This is not the rule behind our final routing.** Because it compares means and Qwen is priced at $0, it picks Qwen for every QA step, including the Formatter, where the paired interval shows Qwen is worse. The final routing recommendations in this README, the report and the paper come from the confidence-interval verdicts in [`reports/tables/step_findings.csv`](reports/tables/step_findings.csv) (see [Metrics and significance tests](#metrics-and-significance-tests)). `summary.csv` is kept to show why a mean-based rule is not enough.
 
 `config_summary.csv` reports two propagation measures. `propagation_rate` is the
 share of judged questions with `error_propagated` True (needs step rows run with
